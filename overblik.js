@@ -808,12 +808,23 @@ function depotRaekke(afgang, infoRt, togMatch, linje, ms) {
 /* Aldrig lodret scrollbar (Kasper 27-08-2026): passer alle rækker ikke i
    højden (fx ved kraftig zoom), fjernes de bagerste til tavlen går op —
    antallet af viste afgange tilpasser sig i stedet for at scrolle. */
+/* Tabellen fylder højden (height:100%), så rækkerne strækkes. Med få afgange
+   sidst på driftsdøgnet blev hver række flere gange så høj som normalt (Kasper
+   01-12-2026). Rækkehøjden lægges derfor maks. på den højde, rækkerne har på en
+   fuld tavle med MAKS_RAEKKER afgange; resten af skærmen står tom under tavlen. */
+const MAKS_RAEKKER = 12;
 function trimRows() {
-  const scroll = $(".infoscroll"), body = $("#board tbody");
-  if (!scroll || !body) return;
+  const scroll = $(".infoscroll"), body = $("#board tbody"), table = $("#board");
+  if (!scroll || !body || !table) return;
+  table.style.height = "";        // nulstil før måling (resize/genbyg)
   let vagt = 0;   // værn mod uendelig løkke hvis én række aldrig kan passe
   while (scroll.scrollHeight > scroll.clientHeight + 1 && body.rows.length > 1 && vagt++ < 20)
     body.deleteRow(body.rows.length - 1);
+  if (body.rows.length < MAKS_RAEKKER) {
+    const head = table.tHead ? table.tHead.offsetHeight : 0;
+    const maksRaekke = (scroll.clientHeight - head) / MAKS_RAEKKER;
+    table.style.height = Math.min(scroll.clientHeight, head + body.rows.length * maksRaekke) + "px";
+  }
 }
 
 /* ---------- driftsbeskeder nederst på tavlen (Kasper 05-11-2026) ----------

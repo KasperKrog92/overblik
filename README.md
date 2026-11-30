@@ -182,7 +182,10 @@ Der er ingen synlig statuslinje/footer (fjernet på Kaspers ønske) — plan- og
 realtidsstatus (inkl. fallback-/særplan-advarsler) ligger som tooltip på uret.
 Tavlen viser op til 12 afgange, men beskærer selv antallet af rækker, så der
 aldrig kommer lodret scrollbar — heller ikke ved kraftig zoom (rækkeantallet
-tilpasser sig i stedet; genberegnes ved resize/zoom).
+tilpasser sig i stedet; genberegnes ved resize/zoom). Med færre end 12
+afgange (sidst på driftsdøgnet) strækkes rækkerne ikke ud over skærmen: hver
+række er højst så høj som på en fuld tavle med 12, og resten står tomt under
+tavlen (`MAKS_RAEKKER` i `trimRows`, 01-12-2026).
 
 Driftsdøgnet skifter kl. 04 (som planen). Siden genindlæser sig selv ved
 døgnskiftet, så kioskskærmen kører uden betjening — men kun når siden kan nås
