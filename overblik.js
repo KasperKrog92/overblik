@@ -820,7 +820,9 @@ function trimRows() {
   let vagt = 0;   // værn mod uendelig løkke hvis én række aldrig kan passe
   while (scroll.scrollHeight > scroll.clientHeight + 1 && body.rows.length > 1 && vagt++ < 20)
     body.deleteRow(body.rows.length - 1);
-  if (body.rows.length < MAKS_RAEKKER) {
+  /* Kun når der reelt er få afgange: er der beskåret rækker, fordi skærmen ikke
+     kan rumme 12, skal tavlen fortsat fylde hele højden (ellers et tomt bånd). */
+  if (!vagt && body.rows.length < MAKS_RAEKKER) {
     const head = table.tHead ? table.tHead.offsetHeight : 0;
     const maksRaekke = (scroll.clientHeight - head) / MAKS_RAEKKER;
     table.style.height = Math.min(scroll.clientHeight, head + body.rows.length * maksRaekke) + "px";

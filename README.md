@@ -185,7 +185,10 @@ aldrig kommer lodret scrollbar — heller ikke ved kraftig zoom (rækkeantallet
 tilpasser sig i stedet; genberegnes ved resize/zoom). Med færre end 12
 afgange (sidst på driftsdøgnet) strækkes rækkerne ikke ud over skærmen: hver
 række er højst så høj som på en fuld tavle med 12, og resten står tomt under
-tavlen (`MAKS_RAEKKER` i `trimRows`, 01-12-2026).
+tavlen (`MAKS_RAEKKER` i `trimRows`, 01-12-2026). Loftet gælder kun, når
+der reelt er færre afgange: har `trimRows` beskåret rækker, fordi skærmen
+ikke kan rumme 12, fylder tavlen fortsat hele højden (ellers et tomt bånd
+nederst).
 
 Driftsdøgnet skifter kl. 04 (som planen). Siden genindlæser sig selv ved
 døgnskiftet, så kioskskærmen kører uden betjening — men kun når siden kan nås
