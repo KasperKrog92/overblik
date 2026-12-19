@@ -1,16 +1,14 @@
 "use strict";
-/* Afgangsoverblik · Aarhus H — offentlig, statisk udgave af OCC Overbliks
-   infoskærm. INGEN førernavne: kun vagtnumre, førernumre, løb, tognumre og tider.
+/* Afgangsoverblik · Aarhus H — offentlig, statisk afgangstavle.
 
-   Datakilder:
-   - Plan: data/dage/<driftsdato>.json (publiceret dagligt fra OnlinePlan af
-     scripts/overblik_publish.py i hovedprojektet — virker også på særplandage).
-     Fallback: data/fallback.json (de fire faste dagtyper) + tydelig advarsel.
-   - Realtid: Rejseplanens HAFAS-endpoint direkte fra browseren (CORS er åben).
-     AR-DEP-tavlen er facit for afgangene; AR-ARR fanger indadgående
-     aflysninger; JourneyGeoPos + JourneyDetails giver løb-forsinkelser og
-     delvise aflysninger. Logikken (vendetid, delaflysninger, tillyst) er
-     porteret 1:1 fra server/web/js/view-tabel.js + vagtplan_app/rejseplanen.py. */
+   Eneste datakilde er Rejseplanens HAFAS-endpoint, kaldt direkte fra browseren
+   (CORS er åben). AR-DEP-tavlen er facit for afgangene; AR-ARR fanger
+   indadgående aflysninger; JourneyGeoPos + JourneyDetails giver kørende togs
+   forsinkelser og delvise aflysninger.
+
+   Løb, MS, vagter, førernumre, depotkørsler og vendetid kom fra OnlinePlan,
+   som lukkede 20-12-2026. Den gamle udgave ligger i hovedprojektets
+   arkiv/onlineplan-sites/overblik-site/. */
 
 /* ---------- små hjælpere ---------- */
 const $ = (s) => document.querySelector(s);
@@ -18,26 +16,11 @@ const $ = (s) => document.querySelector(s);
    tekst fra Rejseplanen (retninger, stationsnavne). */
 const esc = (s) => String(s == null ? "" : s).replace(/&/g, "&amp;").replace(/</g, "&lt;")
   .replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;");
-const T = (s) => { if (!s) return null; const [h, m] = String(s).split(":").map(Number); return Number.isFinite(h) && Number.isFinite(m) ? h * 60 + m : null; };
-/* Driftsdøgnet skifter kl. 04: tider før kl. 4 hører til foregående driftsdato. */
-const driftT = (s) => { const t = typeof s === "number" ? s : T(s); return t != null && t < 4 * 60 ? t + 1440 : t; };
 const localISO = (d) => d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0") + "-" + String(d.getDate()).padStart(2, "0");
 const driftsdatoISO = (nu = new Date()) => { const d = new Date(nu.getTime()); d.setHours(d.getHours() - 4); return localISO(d); };
 const nowMin = () => { const n = new Date(); let t = n.getHours() * 60 + n.getMinutes(); if (n.getHours() < 4) t += 1440; return t; };
 const fmtHM = (t) => t == null ? "—" : String(Math.floor((t % 1440) / 60)).padStart(2, "0") + ":" + String(t % 1440 % 60).padStart(2, "0");
 
-const STATION = {
-  AR: "Aarhus H", AUH: "Universitetshospitalet", GR: "Grenaa", LP: "Lystrup",
-  LSK: "Lisbjergskolen", MST: "Mårslet", ODD: "Odder", OS: "Hornslet", VSA: "Vestre Strandallé",
-};
-function stNavn(kode) {
-  if (kode == null || kode === "") return "";
-  const k = String(kode);
-  if (k.includes("|")) return rpNavn(k.split("|")[0]);   // ukendt station: "Navn (Letbane)|pos"
-  const base = k.replace(/\d+$/, "");
-  return STATION[base] !== undefined ? STATION[base] : k;
-}
-const stBase = (kode) => String(kode || "").split("|")[0].replace(/\d+$/, "");
 /* Rejseplanens retningsnavne: "Odder (Letbane)" -> "Odder" osv. */
 const rpNavn = (n) => String(n || "").replace(/\s*\(Letbane\)\s*$/i, "")
   .replace(/^Aarhus Universitetshospital.*/i, "Universitetshospitalet");
@@ -47,14 +30,10 @@ const VIS_TOGNR = false;
 
 /* ---------- state ---------- */
 const S = {
-  plan: null,          // {dato, saerplan, ms, ture:[...]} (dagsfil eller fallback)
-  planKilde: null,     // 'dag' | 'fallback' | null
-  planDato: null,      // driftsdatoen planen blev indlæst for
   tavle: [],           // flettede tavle-poster (AR-DEP facit for afgange)
   tog: [],             // JourneyGeoPos: kørende tog {jid, tognr?, forsinkelse_min, aflyst}
   him: [],             // driftsbeskeder fra Rejseplanen {key, head, text, start}
   detaljer: {},        // jid -> {ts, d: JourneyDetails {tognr, aflyst, aflyste_stop}} (cache)
-  idx: null,           // opslag bygget én gang pr. plan (se indekser)
   rtOk: false, rtSidst: null, rtFejl: null,
   sidsteDrift: driftsdatoISO(),
 };
@@ -365,22 +344,6 @@ const erTillyst = (typ, tognr) => {
   return !!e && e.a >= TILLYST_BEKRAEFT && e.k >= TILLYST_KOERER;
 };
 
-/* Kun den FØRSTE tillyste afgang i løbet får mærket (Kasper 30-10-2026):
-   tillyses et løb, skifter alle dets aflyste tognumre, men det er nok at se
-   det ved den første. Mærket undertrykkes, når løbets forrige afgang fra
-   Aarhus H (i planen) selv er tillyst — så en senere, ny tillysning i samme
-   løb efter en kørende eller stadig aflyst afgang får mærket igen. */
-function foersteTillyste(loeb, tid) {
-  if (loeb == null) return true;
-  let forrige = null;
-  for (const t of idx().arAfg) {
-    if (String(t.loeb) !== String(loeb)) continue;
-    if (driftT(t.afg) >= tid) break;    // arAfg er sorteret efter afgang
-    forrige = t;
-  }
-  return !forrige || !erTillyst("DEP", forrige.tog);
-}
-
 const hentRt = enAdGangen(async () => {
   try {
     const doegn = rtRunde++ % DAGSTAVLE_HVER === 0;
@@ -405,404 +368,97 @@ const hentRt = enAdGangen(async () => {
   }
 });
 
-/* ---------- plan ---------- */
-const KAL_DAGTYPE = ["soendag", "man-tors", "man-tors", "man-tors", "man-tors", "fredag", "loerdag"];
-function saetPlan(plan, kilde, dato) {
-  S.plan = plan; S.planKilde = kilde; S.planDato = dato;
-  S.idx = indekser(plan);
-}
-
-/* Opslag bygget én gang pr. plan, i stedet for at gennemsøge alle ture for
-   hver række ved hver opdatering. */
-function indekser(plan) {
-  const tog = new Map();          // tognr -> [ture]
-  const arAnk = new Map();        // løb -> ture der ender på Aarhus H (ikke gentagne)
-  const vagt = new Map();         // vagt -> ture (til førerens forrige tur)
-  const arAfg = [], depot = [];
-  for (const t of (plan && plan.ture) || []) {
-    const k = String(t.tog);
-    if (!tog.has(k)) tog.set(k, []);
-    tog.get(k).push(t);
-    const v = String(t.vagt);
-    if (!vagt.has(v)) vagt.set(v, []);
-    vagt.get(v).push(t);
-    if (stBase(t.fra) === "AR") arAfg.push(t);
-    if (stBase(t.til) === "AR" && !t.gentaget) {
-      const l = String(t.loeb);
-      if (!arAnk.has(l)) arAnk.set(l, []);
-      arAnk.get(l).push(t);
-      if (t.depot) depot.push(t);
-    }
-  }
-  arAfg.sort((a, b) => driftT(a.afg) - driftT(b.afg));
-  return { tog, vagt, arAnk, arAfg, depot };
-}
-const IDX_TOM = indekser(null);
-const idx = () => S.idx || IDX_TOM;
-const turePaaTog = (tognr) => idx().tog.get(String(tognr)) || [];
-
-const hentPlan = enAdGangen(async () => {
-  const dato = driftsdatoISO();
-  try {
-    const r = await medTimeout("data/dage/" + dato + ".json", { cache: "no-store" });
-    if (r.ok) { saetPlan(await r.json(), "dag", dato); return; }
-  } catch (e) { /* falder videre til fallback */ }
-  if (S.planKilde === "dag" && S.planDato === dato) return;   // behold hvad vi har
-  try {
-    const r = await medTimeout("data/fallback.json", { cache: "no-store" });
-    if (!r.ok) throw new Error("HTTP " + r.status);
-    const fb = await r.json();
-    const dt = KAL_DAGTYPE[new Date(dato + "T12:00:00").getDay()];
-    saetPlan({ dato, kalender_dagtype: dt, saerplan: false, fallback: true, ...fb.dagtyper[dt] }, "fallback", dato);
-  } catch (e) {
-    if (S.planDato !== dato) saetPlan(null, null, dato);
-  }
-});
-
-/* ---------- afgange (porteret fra view-tabel.js:infoAfgange) ---------- */
-function msNr(loeb) { return (S.plan && S.plan.ms && S.plan.ms[String(loeb)]) || null; }
-
-function aflystPrLoeb(rt) {
-  /* Aflyste ture pr. løb: tavleposter med aflyst -> plan-tur (fuld aflysning),
-     kørende tog med skippede stop -> delvis. Bruges til "Delvist aflyst". */
-  const ud = {};
-  const put = (loeb, post) => { if (loeb != null) (ud[String(loeb)] = ud[String(loeb)] || []).push(post); };
-  const findTur = (tognr) => turePaaTog(tognr)[0] || null;
-  for (const r of rt.tavle) {
-    if (!r.aflyst || !r.tognr) continue;
-    const t = findTur(r.tognr);
-    if (t) put(t.loeb, { tognr: r.tognr, delvist: false });
-  }
-  for (const g of rt.tog) {
-    if (!g.tognr || g.aflyst || !(g.aflyste_stop || []).length) continue;
-    const t = findTur(g.tognr);
-    if (t) put(t.loeb, { tognr: g.tognr, delvist: true, aflyste_stop: g.aflyste_stop });
-  }
-  return ud;
-}
-
-function infoAfgange(rt) {
+/* De næste (højst 12) afgange fra afgangstavlen, tidligste først. */
+function kommendeAfgange(rt) {
   const nm = nowMin();
-  const medAnkomst = (afgang, infoRt = null) => {
-    const dep = afgang.afg_min;      // alle kaldere sætter afg_min (driftsminutter)
-    let ankomst = null;               // seneste AR-ankomst på løbet højst 45 min før afgangen
-    for (const x of idx().arAnk.get(String(afgang.loeb)) || []) {
-      const a = driftT(x.ank);
-      if (a <= dep && dep - a <= 45 && (!ankomst || a > driftT(ankomst.ank))) ankomst = x;
-    }
-    return { afgang, ankomst, infoRt };
-  };
-
-  const liveTavle = rt.tavle.filter((x) => x.tavle === "AR-DEP" && x.afg_plan != null && x.afg_plan >= nm - 1)
-    .sort((a, b) => a.afg_plan - b.afg_plan).slice(0, 12);
-  /* Rejseplanen og OnlinePlan kan nummerere samme tur forskelligt (27-10-2026:
-     Mårslet→Lystrup 18:31 er tog 12121 på tavlen, men 13125 kl. 18:29 i
-     OnlinePlan). Findes tavlens tognummer ikke i planen, matches en planafgang
-     fra Aarhus H mod samme endestation inden for ±3 min, hvis eget tognummer
-     ikke står på tavlen. */
-  const paaTavle = new Set(rt.tavle.filter((x) => x.tavle === "AR-DEP" && x.tognr).map((x) => String(x.tognr)));
-  const planMatch = (infoRt) => {
-    const t = turePaaTog(infoRt.tognr);
-    if (t.length) return t;
-    return idx().arAfg.filter((x) => !paaTavle.has(String(x.tog))
-      && Math.abs(driftT(x.afg) - infoRt.afg_plan) <= 3 && stNavn(x.til) === infoRt.retning);
-  };
-
-  if (liveTavle.length) return medDepot(liveTavle.map((infoRt) => {
-    const plan = planMatch(infoRt).slice()
-      .sort((a, b) => Math.abs(driftT(a.afg) - infoRt.afg_plan) - Math.abs(driftT(b.afg) - infoRt.afg_plan))[0] || {};
-    /* Rejseplanens perron er facit (en ændret perron vinder over den planlagte).
-       Mangler feltet: på Aarhus H går sydgående L2 mod Mårslet/Odder fra spor 0;
-       øvrige letbaneafgange fra spor 1. */
-    const retning = infoRt.retning || stNavn(plan.til);
-    const spor = infoRt.spor_rt || infoRt.spor_plan ||
-      (["Mårslet", "Odder"].includes(retning) ? "0" : "1");
-    return medAnkomst({
-      ...plan,
-      tog: infoRt.tognr || plan.tog,
-      afg: null, afg_min: infoRt.afg_plan,
-      til_navn: retning, spor,
-    }, infoRt);
-  }), nm, rt, nm + TAVLE_DUR);
-
-  /* Fallback uden realtid: planens egne afgange fra Aarhus H (forudsorteret). */
-  return medDepot(idx().arAfg.filter((x) => driftT(x.afg) >= nm - 1)
-    .slice(0, 12).map((afgang) => medAnkomst({
-      ...afgang, afg_min: driftT(afgang.afg), til_navn: stNavn(afgang.til), spor: null,
-    })), nm, rt);
-}
-
-/* Depotkørsler (Kasper 12-10-2026): ture der ender på Aarhus H og derefter
-   kører i depot (CMY) — markeret af publisheren ud fra OnlinePlans
-   "Aarhus depot…"-række efter turen (depot = vask | parkering | depot).
-   Vises som "Depot" på ankomsttiden, flettet ind blandt afgangene. Rækker
-   efter den sidste viste afgang udelades, når listen allerede er fuld, så der
-   ikke opstår huller i tidsforløbet. Realtid = ankomsttavlens post for turens
-   eget tognummer (forsinkelse/aflyst). */
-function medDepot(afgange, nm, rt, horisont = Infinity) {
-  /* Ikke fuld liste: live-tavlen dækker kun TAVLE_DUR min frem, så depotrækker
-     må ikke række længere — ellers fyldes de tomme pladser med dagens senere
-     depotkørsler (07-11-2026: 08:56 → 16:33 Depot). */
-  const graense = afgange.length >= 12 ? afgange[afgange.length - 1].afgang.afg_min : horisont;
-  const depot = idx().depot
-    .filter((x) => driftT(x.ank) >= nm - 1 && driftT(x.ank) <= graense)
-    .map((x) => {
-      const infoRt = rt.tavle.find((r) => r.tognr && String(r.tognr) === String(x.tog)) || null;
-      /* Kører løbet fra Aarhus H igen senere i driftsdøgnet, er depotturen kun
-         et ophold (Kasper 07-11-2026: fx ind x:13, ud igen x:39). Tiden er
-         afgangen fra CMY (`fra_depot_tid` på returturen); ældre dagsfiler uden
-         feltet falder tilbage til afgangen fra Aarhus H. */
-      const retur = idx().arAfg.find((a) => String(a.loeb) === String(x.loeb) && driftT(a.afg) > driftT(x.ank));
-      return {
-        afgang: { ...x, afg_min: driftT(x.ank), til_navn: "Depot",
-          retur_min: retur ? driftT(retur.fra_depot_tid || retur.afg) : null,
-          /* Rejseplanens ankomstperron; ellers planens position (AR0 → spor 0). */
-          spor: (infoRt && (infoRt.spor_rt || infoRt.spor_plan))
-            || (String(x.til).match(/^AR(\d+)$/) || [])[1] || null },
-        ankomst: null, infoRt,
-      };
-    });
-  return afgange.concat(depot).sort((a, b) => a.afgang.afg_min - b.afgang.afg_min).slice(0, 12);
-}
-
-/* Note under "Depot": vask + sand vises altid; ellers "Ophold indtil H:MM",
-   når løbet kører fra Aarhus H igen senere, og "Parkering" kun når løbet er
-   slut for dagen (Kasper 07-11-2026). */
-function depotNote(afgang) {
-  if (afgang.depot === "vask") return "Vask + sand";
-  /* Selve afgangsrækken viser "Fra CMY 08:29" — her kun opholdets slut. */
-  if (afgang.retur_min != null) return "Ophold indtil " + fmtHM(afgang.retur_min);
-  return "Parkering";
+  return rt.tavle.filter((x) => x.tavle === "AR-DEP" && x.afg_plan != null && x.afg_plan >= nm - 1)
+    .sort((a, b) => a.afg_plan - b.afg_plan).slice(0, MAKS_RAEKKER);
 }
 
 /* ---------- rendering ---------- */
-/* Førernummer/-numre under vagtnummeret (Kasper 27-10-2026) — fra dagsfilens
-   bemanding på hentetidspunktet; oplæringspar giver to numre. Fallback-planen
-   har ingen bemanding, og så vises kun vagtnummeret. */
-function foererNr(vagt) {
-  const nr = S.plan && S.plan.foerere && S.plan.foerere[String(vagt)];
-  return nr && nr.length ? nr.join(" · ") : "";
-}
-
-function vagtCelle(vagt, ekstra, advarsel) {
-  if (!vagt) return "<span class='mangler' title='Tognummeret findes ikke i dagens plan'>—</span>";
-  const under = [foererNr(vagt), ekstra].filter(Boolean).join(" · ");
-  return "<strong>" + esc(vagt) + "</strong>" + (under ? "<small>" + esc(under) + "</small>" : "") +
-    (advarsel ? "<small class='foererwarn'>" + esc(advarsel) + "</small>" : "");
-}
-
-/* Fører forsinket (Kasper 28-10-2026; samme regel som "overtagelse i fare" i
-   server/vagtplan_app/afvigelser.py): ved førerskift kommer afgangens fører
-   med et ANDET tog end det, der holder klar. Er dét tog så forsinket, at der
-   er højst OVERTAGELSE_MARGIN min tilbage til afgangen, er afgangen i fare,
-   selv om toget selv er til tiden. Forsinkelser under FORSINKET_MIN ses bort
-   fra (jitter). Kører føreren selv toget ind, dækker afgangsforsinkelsen det. */
-const FORSINKET_MIN = 4;
 /* Forsinkelses-mærkets farvetrin (Kasper 18-11-2026): små forsinkelser må ikke
    fylde lige så meget som aflysninger. Under FORSINKET_MIN = dæmpet/neutral,
    4-9 min = orange, 10+ min = rød (som AFLYST). */
+const FORSINKET_MIN = 4;
 const FORSINKET_STOR = 10;
 const delayKlasse = (n) => n >= FORSINKET_STOR ? "d3" : n >= FORSINKET_MIN ? "d2" : "d1";
-const OVERTAGELSE_MARGIN = 2;
-function foererForsinket(afgang, ankomst, rt, rtTog, nm) {
-  if (!afgang.vagt || afgang.gentaget) return null;
-  const dep = afgang.afg_min;
-  let forrige = null;                 // førerens seneste tur, der ankommer inden afgangen
-  for (const t of idx().vagt.get(String(afgang.vagt)) || []) {
-    const a = driftT(t.ank);
-    if (a != null && a <= dep && String(t.tog) !== String(afgang.tog)
-      && (!forrige || a > driftT(forrige.ank))) forrige = t;
-  }
-  if (!forrige || forrige.gentaget || stBase(forrige.til) !== "AR") return null;
-  if (ankomst && String(ankomst.tog) === String(forrige.tog)) return null;
-  const tavle = rt.tavle.find((r) => r.tognr && String(r.tognr) === String(forrige.tog) && r.forsinkelse_min != null);
-  const kilde = tavle || rtTog.get(String(forrige.tog));
-  if (!kilde || kilde.aflyst) return null;
-  const fors = Number(kilde.forsinkelse_min);
-  if (!Number.isFinite(fors) || fors < FORSINKET_MIN) return null;
-  const ank = driftT(forrige.ank);
-  if (ank + fors < nm) return null;   // føreren er allerede ankommet
-  const rest = dep - ank - fors;
-  if (rest > OVERTAGELSE_MARGIN) return null;
-  return { tog: forrige.tog, fra: stNavn(forrige.fra), ank, fors, rest };
-}
+const L2_ENDER = ["Mårslet", "Odder", "Universitetshospitalet", "Lystrup", "Lisbjergskolen"];
 
 function buildBoard() {
   renderBeskeder();                 // før rækkerne: trimRows skal kende bannerets højde
   const board = $("#board");
   const rt = rtNu();                // tom hvis realtiden er forældet
-  const afgange = infoAfgange(rt);
-  const aflyst = aflystPrLoeb(rt);
   const rtTog = new Map(rt.tog.filter((x) => x.tognr).map((x) => [String(x.tognr), x]));
-  /* Løb -> aktuel forsinkelse (det kørende tog på løbet nu): fallback-estimat
-     for kommende afgange, hvor det indgående tog har et andet tognummer. */
-  const rtLoeb = {};
-  for (const [tognr, g] of rtTog) {
-    const t = turePaaTog(tognr)[0];
-    if (t && g.forsinkelse_min != null) rtLoeb[String(t.loeb)] = g;
-  }
+  const afgange = kommendeAfgange(rt);
 
   let html = "<thead><tr><th class='c-linje'>Linje</th><th class='num c-afgang'>Afgang</th><th class='c-til'>Til</th>" +
     (VIS_TOGNR ? "<th class='c-tognr'>Tognr.</th>" : "") +
-    "<th class='c-lobms'>Løb" + (S.plan && S.plan.ms && Object.keys(S.plan.ms).length ? " / MS" : "") + "</th>" +
-    "<th class='c-vagt'>Vagt</th><th class='c-afgiver'>Afgiver</th><th class='num c-spor'>Spor</th></tr></thead><tbody>";
+    "<th class='num c-spor'>Spor</th></tr></thead><tbody>";
 
-  for (const { afgang, ankomst, infoRt } of afgange) {
-    const linje = afgang.linje ? afgang.linje.toUpperCase()
-      : (["Mårslet", "Odder", "Universitetshospitalet", "Lystrup", "Lisbjergskolen"].includes(afgang.til_navn) ? "L2" : "L1");
-    const ms = afgang.loeb ? msNr(afgang.loeb) : null;
-    if (afgang.depot) { html += depotRaekke(afgang, infoRt, rtTog.get(String(afgang.tog)), linje, ms); continue; }
-    const cn = ((afgang.loeb && aflyst[String(afgang.loeb)]) || []).find((x) => String(x.tognr) === String(afgang.tog));
-    const boardRealtime = infoRt && infoRt.forsinkelse_min != null ? infoRt : null;
-    /* Kilder til forsinkelse, i faldende pålidelighed:
-       1) boardRealtime — afgangens EGEN prognose fra AR-DEP-tavlen (facit).
-       2) togMatch — et kørende tog der broadcaster afgangens eget tognummer.
-       3) løb-skøn (rtLoeb) — forsinkelsen på "det tog der kører på løbet nu".
-       (3) er kun et gæt og må KUN bruges, når det lånte tog faktisk er
-       afgiveren (samme tognr som den indgående ankomst). Ellers kan et fremmed
-       tog — fx efter et machine shift-/løb-bytte — smitte en spøgelses-
-       forsinkelse af på en afgang, Rejseplanen slet ingen prognose har på
-       (set 29-08-2026: 19:48 mod Grenaa vist +9 min i et par minutter, mens
-       Rejseplanens egen tavle viste den til tiden). */
-    const togMatch = rtTog.get(String(afgang.tog));
-    const loebSkoen = afgang.loeb ? rtLoeb[String(afgang.loeb)] : null;
-    const afgiverSkoen = loebSkoen && ankomst && String(loebSkoen.tognr) === String(ankomst.tog)
-      ? loebSkoen : null;
-    const realtime = boardRealtime || togMatch || afgiverSkoen;
-    const delayValue = realtime ? Number(realtime.forsinkelse_min) : 0;
-    const delay = Number.isFinite(delayValue) ? delayValue : 0;
-    /* Vendetid på Aarhus H: tiden fra det indgående togs planlagte ankomst til
-       afgangen. En forsinkelse på det indgående tog æder først af vendetiden —
-       kun overskuddet er reel afgangsforsinkelse. Gennemgående tog beholder
-       hele forsinkelsen — også når føreren skiftes på Aarhus H: så står turen
-       i planen som to dele med SAMME tognummer, og Rejseplanens afgang ligger
-       2 min efter planens ankomst. Det er holdetid, ikke vendetid (10-11-2026:
-       ellers blev tavlens egen prognose for fx tog 12035 nedskrevet 2 min). */
-    const gennemgaaende = !!(ankomst && String(ankomst.tog) === String(afgang.tog));
-    const vendetid = ankomst && ankomst.ank != null && !afgang.gentaget && !gennemgaaende
-      ? Math.max(0, afgang.afg_min - driftT(ankomst.ank)) : null;
-    const reelDelay = delay > 0 && vendetid != null ? Math.max(0, delay - vendetid) : delay;
-    const bufret = delay > 0 && reelDelay < delay;
-    const heltAflyst = !!((infoRt && infoRt.aflyst) || (cn && !cn.delvist));
+  for (const a of afgange) {
+    const linje = L2_ENDER.includes(a.retning) ? "L2" : "L1";
+    const tog = a.tognr ? rtTog.get(String(a.tognr)) : null;
+    /* Forsinkelse: afgangens egen prognose fra tavlen er facit; ellers det
+       kørende tog med samme tognummer. */
+    const kilde = a.forsinkelse_min != null ? a : tog;
+    const delay = kilde && Number.isFinite(kilde.forsinkelse_min) ? kilde.forsinkelse_min : 0;
     /* Indgående aflyst, afgangen kører: afgangen er tillyst fra Aarhus H. */
-    const indAflyst = !!(infoRt && infoRt.ind_aflyst && !heltAflyst);
+    const indAflyst = !!a.ind_aflyst && !a.aflyst;
     /* Afkortning/overspringning efter Aarhus H fra afgangens egne turdetaljer.
-       Findes de, er de facit; ellers bruges løb-opslaget fra de kørende tog. */
-    const det = infoRt && infoRt.jid ? S.detaljer[infoRt.jid] : null;
-    const aft = det && !heltAflyst ? afkortning(det.d) : null;
-    const delvistAflyst = !heltAflyst && (det ? !!aft : !!(cn && cn.delvist));
-    const tillyst = !heltAflyst && !!infoRt && erTillyst("DEP", infoRt.tognr)
-      && foersteTillyste(afgang.loeb, afgang.afg_min);
-    const skifte = !!(ankomst && afgang.vagt && String(ankomst.vagt) !== String(afgang.vagt));
-    const risiko = heltAflyst ? null : foererForsinket(afgang, ankomst, rt, rtTog, nowMin());
-    const risikoTitel = risiko ? "Føreren (vagt " + afgang.vagt + ") kommer med tog " + risiko.tog +
-      (risiko.fra ? " fra " + risiko.fra : "") + ", planlagt ank. " + fmtHM(risiko.ank) + ", forsinket " +
-      risiko.fors + " min → " + fmtHM(risiko.ank + risiko.fors) + ". Afgang " + fmtHM(afgang.afg_min) + ": " +
-      (risiko.rest < 0 ? "føreren kommer " + (-risiko.rest) + " min for sent." : "kun " + risiko.rest + " min til overtagelsen.") : "";
+       Findes de, er de facit; ellers bruges det kørende togs aflyste stop. */
+    const det = a.jid ? S.detaljer[a.jid] : null;
+    const aft = det && !a.aflyst ? afkortning(det.d) : null;
+    const togStop = !det && tog && !tog.aflyst ? tog.aflyste_stop || [] : [];
+    const sprunget = aft ? aft.aflyste : togStop;
+    const delvist = !a.aflyst && sprunget.length > 0;
+    const tillyst = !a.aflyst && erTillyst("DEP", a.tognr);
+    const tid = fmtHM(a.afg_plan);
 
-    const depTitel = bufret
-      ? "Indgående tog +" + delay + " min, men " + vendetid + " min vendetid på Aarhus H"
-        + (reelDelay > 0 ? " → reel afgangsforsinkelse " + reelDelay + " min."
-          : " → afgår til tiden (forsinkelsen sluges af vendetiden).")
-      : reelDelay > 0
-        ? "Forsinket " + reelDelay + " min, forventet afgang " + fmtHM(afgang.afg_min + reelDelay) + "."
-        : "";
     /* Afgang-kolonnen viser ALTID den planlagte tid som det store tal (Kasper
-       28-08-2026); en forsinkelse står som rødt "+N min"-mærke til venstre for
-       tiden — samme mønster som AFLYST-mærket. Forventet tid ligger i title. */
-    /* TILLYST: grønt mærke til venstre for tiden som AFLYST; en evt.
-       forsinkelse står under som rødt "+N min". */
-    const dep = heltAflyst
-      ? "<span class='cancelled-departure'><strong>AFLYST</strong><time class='planned'>" + fmtHM(afgang.afg_min) + "</time></span>"
+       28-08-2026); AFLYST, TILLYST og "+N min" står som mærker ved siden af. */
+    const forsinket = delay > 0 ? "<small class='" + delayKlasse(delay) + "'>+" + delay + " min</small>" : "";
+    const dep = a.aflyst
+      ? "<span class='cancelled-departure'><strong>AFLYST</strong><time class='planned'>" + tid + "</time></span>"
       : tillyst
-        ? "<span class='reinstated-departure'><small>TILLYST</small><strong>" + fmtHM(afgang.afg_min) + "</strong></span>" +
-          (reelDelay > 0 ? "<small class='" + delayKlasse(reelDelay) + "'>+" + reelDelay + " min</small>" : "")
-      : reelDelay > 0
-        ? "<span class='delayed-departure'><small class='" + delayKlasse(reelDelay) + "'>+" + reelDelay + " min</small><strong>" + fmtHM(afgang.afg_min) + "</strong></span>"
-        : bufret
-          ? "<strong>" + fmtHM(afgang.afg_min) + "</strong><small class='buffered'>+" + delay + " i vendetid</small>"
-          : "<strong>" + fmtHM(afgang.afg_min) + "</strong>";
+        ? "<span class='reinstated-departure'><small>TILLYST</small><strong>" + tid + "</strong></span>" + forsinket
+        : forsinket
+          ? "<span class='delayed-departure'>" + forsinket + "<strong>" + tid + "</strong></span>"
+          : "<strong>" + tid + "</strong>";
+    const titel = [tillyst ? "Afgangen var aflyst og er tillyst igen." : "",
+      !a.aflyst && delay > 0 ? "Forsinket " + delay + " min, forventet afgang " + fmtHM(a.afg_plan + delay) + "." : "",
+    ].filter(Boolean).join(" ");
 
-    const delvistNote = indAflyst
+    const note = indAflyst
       ? "<small class='tillysttext' title='" + esc("Delaflysning: den indgående tur"
-          + (infoRt.ind_retning ? " fra " + infoRt.ind_retning : "") + " er aflyst, men afgangen mod "
-          + afgang.til_navn + " er tillyst.") + "'>Tillyst fra Aarhus H</small>"
-      : aft && aft.til
-        ? ""                          // afkortet: står som "(Hornslet)" efter endestationen
-      : delvistAflyst
-        ? "<small class='canceltext'" + ((aft ? aft.aflyste : cn && cn.aflyste_stop || []).length
-            ? " title='Springer over: " + esc((aft ? aft.aflyste : cn.aflyste_stop).join(", ")) + "'" : "") +
-          ">Delvist aflyst</small>"
+          + (a.ind_retning ? " fra " + a.ind_retning : "") + " er aflyst, men afgangen mod "
+          + a.retning + " er tillyst.") + "'>Tillyst fra Aarhus H</small>"
+      : delvist && !(aft && aft.til)      // afkortet: står som "(Hornslet)" efter endestationen
+        ? "<small class='canceltext' title='" + esc("Springer over: " + sprunget.join(", ")) + "'>Delvist aflyst</small>"
         : "";
     /* Afkortet tur (Kasper 28-10-2026): "Grenaa (Hornslet)" — planlagt
        endestation først, det sted toget faktisk vender i parentes. */
-    const tilHtml = esc(afgang.til_navn || "?") + (aft && aft.til
+    const til = esc(a.retning || "?") + (aft && aft.til
       ? " <span class='afkortet' title='" + esc("Kører kun til " + aft.til + ". Aflyst: " + aft.aflyste.join(", ")) +
         "'>(" + esc(aft.til) + ")</span>" : "");
+    /* Rejseplanens perron er facit (ændret før planlagt). Mangler feltet, går
+       sydgående L2 mod Mårslet/Odder fra spor 0 og øvrige fra spor 1. */
+    const spor = a.spor_rt || a.spor_plan || (["Mårslet", "Odder"].includes(a.retning) ? "0" : "1");
 
-    /* Toget kommer fra depotet (Kasper 07-11-2026): "Fra CMY 08:29" under
-       endestationen på alle afgange med kendt udkørselstid (fra_depot_tid). */
-    const cmyNote = afgang.fra_depot_tid
-      ? "<small class='depotnote' title='" + esc("Toget kører fra CMY " + fmtHM(driftT(afgang.fra_depot_tid)) +
-          " til Aarhus H.") + "'>Fra CMY " + fmtHM(driftT(afgang.fra_depot_tid)) + "</small>"
-      : "";
-    const titel = [tillyst ? "Afgangen var aflyst og er tillyst igen." : "", depTitel].filter(Boolean).join(" ");
-    html += "<tr class='" + (heltAflyst ? "cancelled" : delvistAflyst ? "partial" : tillyst ? "reinstated" : "") + "'>" +
+    html += "<tr class='" + (a.aflyst ? "cancelled" : delvist ? "partial" : "") + "'>" +
       "<td><span class='infoline " + linje.toLowerCase() + "'>" + linje + "</span></td>" +
       "<td class='departure num tnum'" + (titel ? " title='" + esc(titel) + "'" : "") + ">" + dep + "</td>" +
-      "<td class='destination'>" + tilHtml + delvistNote + cmyNote + "</td>" +
-      (VIS_TOGNR ? "<td class='train tnum'>" + esc(afgang.tog || "—") + "</td>" : "") +
-      "<td class='c-lobms'>" + (afgang.loeb
-        ? "<span class='inforun'>" + esc(afgang.loeb) + "</span>" + (ms ? "<small>MS " + esc(ms) + "</small>" : "")
-        : "<span class='mangler' title='Tognummeret findes ikke i dagens plan'>—</span>") + "</td>" +
-      "<td class='vagt'" + (risikoTitel ? " title='" + esc(risikoTitel) + "'" : "") + ">" +
-        vagtCelle(afgang.vagt, null, risiko ? "Fører forsinket +" + risiko.fors : "") + "</td>" +
-      "<td class='handoff'>" + (skifte
-        ? vagtCelle(ankomst.vagt, "ank " + fmtHM(driftT(ankomst.ank)))
-        : "<span class='same'>—</span>") + "</td>" +
-      "<td class='track num tnum'>" + (afgang.spor != null ? esc(afgang.spor) : "—") + "</td></tr>";
+      "<td class='destination'>" + til + note + "</td>" +
+      (VIS_TOGNR ? "<td class='train tnum'>" + esc(a.tognr || "—") + "</td>" : "") +
+      "<td class='track num tnum'>" + esc(spor) + "</td></tr>";
   }
   if (!afgange.length) {
-    html += "<tr><td colspan='" + (VIS_TOGNR ? 8 : 7) + "' class='infoempty'>" +
-      (S.plan ? "Ingen flere afgange fra Aarhus H lige nu." : "Ingen plandata tilgængelig.") + "</td></tr>";
+    html += "<tr><td colspan='" + (VIS_TOGNR ? 5 : 4) + "' class='infoempty'>" +
+      (rtFrisk() ? "Ingen afgange fra Aarhus H de næste " + TAVLE_DUR + " minutter."
+        : "Afgangene kan ikke hentes fra Rejseplanen lige nu. Siden prøver igen af sig selv.") + "</td></tr>";
   }
   board.innerHTML = html + "</tbody>";
   trimRows();
   buildStatus();
-}
-
-/* Én depotrække: toget ankommer Aarhus H (tiden = planlagt ankomst) og kører
-   i depot. Ingen vendetid — en forsinket ankomst forsinker depotkørslen 1:1.
-   Vagt = føreren der bringer toget ind; ingen afgiver. */
-function depotRaekke(afgang, infoRt, togMatch, linje, ms) {
-  const rt = infoRt && infoRt.forsinkelse_min != null ? infoRt : togMatch;
-  const delay = rt && Number.isFinite(Number(rt.forsinkelse_min)) ? Math.max(0, Number(rt.forsinkelse_min)) : 0;
-  const aflyst = !!(infoRt && infoRt.aflyst);
-  const tillyst = !aflyst && !!infoRt && erTillyst("ARR", afgang.tog)
-    && foersteTillyste(afgang.loeb, afgang.afg_min);
-  const note = depotNote(afgang);
-  const titel = "Tog " + afgang.tog + " ankommer Aarhus H " + fmtHM(afgang.afg_min) +
-    " og kører i depot" + (afgang.depot_tid ? " (CMY " + fmtHM(driftT(afgang.depot_tid)) + ")" : "") +
-    (note ? " · " + note.toLowerCase() : "") +
-    (aflyst ? " · ankomsten er aflyst" : tillyst ? " · ankomsten var aflyst og er tillyst igen" : "") +
-    (!aflyst && delay > 0 ? " · forsinket " + delay + " min" : "") + ".";
-  const dep = aflyst
-    ? "<span class='cancelled-departure'><strong>AFLYST</strong><time class='planned'>" + fmtHM(afgang.afg_min) + "</time></span>"
-    : tillyst
-      ? "<span class='reinstated-departure'><small>TILLYST</small><strong>" + fmtHM(afgang.afg_min) + "</strong></span>" +
-        (delay > 0 ? "<small class='" + delayKlasse(delay) + "'>+" + delay + " min</small>" : "")
-    : delay > 0
-      ? "<span class='delayed-departure'><small class='" + delayKlasse(delay) + "'>+" + delay + " min</small><strong>" + fmtHM(afgang.afg_min) + "</strong></span>"
-      : "<strong>" + fmtHM(afgang.afg_min) + "</strong>";
-  return "<tr class='depot" + (aflyst ? " cancelled" : tillyst ? " reinstated" : "") + "' title='" + esc(titel) + "'>" +
-    "<td><span class='infoline " + linje.toLowerCase() + "'>" + linje + "</span></td>" +
-    "<td class='departure num tnum'>" + dep + "</td>" +
-    "<td class='destination'>Depot" + (note ? "<small class='depotnote'>" + esc(note) + "</small>" : "") + "</td>" +
-    (VIS_TOGNR ? "<td class='train tnum'>" + esc(afgang.tog || "—") + "</td>" : "") +
-    "<td class='c-lobms'><span class='inforun'>" + esc(afgang.loeb) + "</span>" + (ms ? "<small>MS " + esc(ms) + "</small>" : "") + "</td>" +
-    "<td class='vagt'>" + vagtCelle(afgang.vagt) + "</td>" +
-    "<td class='handoff'><span class='same'>—</span></td>" +
-    "<td class='track num tnum'>" + (afgang.spor != null ? esc(afgang.spor) : "—") + "</td></tr>";
 }
 
 /* Aldrig lodret scrollbar (Kasper 27-08-2026): passer alle rækker ikke i
@@ -931,23 +587,12 @@ function initBeskeder() {
 /* Ingen synlig statuslinje (fjernet 27-08-2026) — status ligger i stedet som
    tooltip på uret, så den stadig kan findes ved hover uden at fylde noget. */
 function buildStatus() {
-  const dele = [];
-  if (S.planKilde === "dag") {
-    dele.push("Plan: OnlinePlan · hentet " + (S.plan.hentet || "").slice(0, 16).replace("T", " kl. ") +
-      (S.plan.saerplan ? " · SÆRPLAN" + (Object.keys(S.plan.ms || {}).length ? "" : " (ingen MS-numre)") : ""));
-  } else if (S.planKilde === "fallback") {
-    dele.push("OBS: dagens plan er ikke hentet fra OnlinePlan. Viser fast " +
-      S.plan.kalender_dagtype + "-plan (vagt/løb kan afvige på særplandage)");
-  } else {
-    dele.push("OBS: ingen plandata, viser kun Rejseplanens tavle");
-  }
   const sidst = S.rtSidst ? S.rtSidst.toLocaleTimeString("da-DK") : null;
-  dele.push(S.rtOk && sidst
+  $("#clock").title = S.rtOk && sidst
     ? "Realtid: Rejseplanen · opdateret " + sidst
     : rtFrisk()
       ? "OBS: seneste realtidsopdatering fejlede. Viser realtid fra " + sidst
-      : "OBS: realtid utilgængelig" + (sidst ? " (sidst " + sidst + ")" : "") + ", viser plantider");
-  $("#clock").title = dele.join("\n");
+      : "OBS: realtid utilgængelig" + (sidst ? " (sidst " + sidst + ")" : "");
 }
 
 const DATO_FMT = new Intl.DateTimeFormat("da-DK", { weekday: "long", day: "numeric", month: "long" });
@@ -963,11 +608,9 @@ function tickClock() {
   if (driftsdatoISO() !== S.sidsteDrift) nytDriftsdoegn();
 }
 
-/* Nyt driftsdøgn (kl. 04): genindlæs siden, så ny dagsfil og evt. nyt deploy
-   samles op — kiosk-skærmen kører i ugevis uden betjening. Genindlæs KUN når
+/* Nyt driftsdøgn (kl. 04): genindlæs siden, så et evt. nyt deploy samles op — kiosk-skærmen kører i ugevis uden betjening. Genindlæs KUN når
    siden kan nås: et reload uden net giver browserens fejlside, hvor intet
-   script kører, og skærmen står død. Uden net hentes dagens plan i den kørende
-   side i stedet (dagsfil eller fallback), og reload forsøges igen om et minut.
+   script kører, og skærmen står død. Uden net forsøges igen om et minut.
 
    REGEL (Kasper 10-11-2026): siden må ALDRIG kræve, at nogen rører den, for at
    blive opdateret. Et nyt deploy samles derfor altid op ved døgnskiftet.
@@ -977,8 +620,7 @@ function tickClock() {
    genindlæsningen er derfor: siden står i ⛶-fuldskærm, OG sidens HTML er
    bevist uændret siden indlæsningen (css/js skifter altid ?v= i HTML'en, så
    uændret HTML = intet nyt deploy). Så er der intet at samle op, døgnet
-   skiftes i den kørende side (ny dagsfil hentes, resten nulstiller sig selv pr.
-   driftsdato), og fuldskærmen bevares. Er der deployet nyt, genindlæses der —
+   skiftes i den kørende side (sporingen nulstiller sig selv pr. driftsdato), og fuldskærmen bevares. Er der deployet nyt, genindlæses der —
    også i fuldskærm, som så forlades. Kan det ikke afgøres, genindlæses der.
    F11/kiosk-tilstand er browserens egen fuldskærm: den overlever reload. */
 async function hentSide() {
@@ -1004,18 +646,16 @@ async function nytDriftsdoegn() {
     const uaendret = sideVedStart != null && side.tekst === sideVedStart;
     if (document.fullscreenElement && uaendret) {
       S.sidsteDrift = driftsdatoISO();
-      opdater(true);
+      opdater();
       return;
     }
     location.reload();
     return;
   } catch (e) { /* offline: prøv igen om et minut */ }
-  if (S.planDato !== driftsdatoISO()) opdater(true);
 }
 
 /* ---------- opstart & timere ---------- */
-async function opdater(medPlan) {
-  if (medPlan) await hentPlan();
+async function opdater() {
   await hentRt();
   buildBoard();
 }
@@ -1115,7 +755,7 @@ for (const ev of ["mousemove", "pointerdown", "touchstart"])
 /* Skrifter kan lande efter første render og ændre rækkehøjderne — efterbeskær. */
 if (document.fonts && document.fonts.ready) document.fonts.ready.then(() => trimRows());
 tickClock();
-opdater(true);
+opdater();
 setInterval(tickClock, 1000);
 setInterval(tickTema, 5 * 1000);                       // planlagt lys/mørk-skifte (øjeblikkeligt)
 let resizeTimer = null;   // zoom udløser resize: genbyg så rækkeantallet passer
@@ -1123,6 +763,5 @@ window.addEventListener("resize", () => { clearTimeout(resizeTimer); resizeTimer
 /* Realtid. En skjult fane (minimeret, i baggrunden) henter ikke: ellers bliver
    den ved med at kalde Rejseplanen ca. én gang i minuttet. Når fanen vises
    igen, henter visibilitychange-lytteren nedenfor straks friske data. */
-setInterval(() => { if (!document.hidden) opdater(false); }, 40 * 1000);
-setInterval(() => hentPlan().then(buildBoard), 15 * 60 * 1000);   // ny dagsfil publiceret?
-document.addEventListener("visibilitychange", () => { if (!document.hidden) opdater(true); });
+setInterval(() => { if (!document.hidden) opdater(); }, 40 * 1000);
+document.addEventListener("visibilitychange", () => { if (!document.hidden) opdater(); });

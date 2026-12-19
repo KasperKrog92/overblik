@@ -10,10 +10,8 @@
   --info-muted:#625f5a; --info-head:#dedbd3; --info-headink:#4f4d49;
   --info-border:#d7d4cc; --info-grid:rgba(80,78,73,.11); --cancel:#c92929;
   --tillyst:#068a1c;  /* Midttrafiks "kører"-grøn (de midlertidige køreplaner) */
-  --warn:#a35504;     /* fører forsinket */
   --delay-mid:#c25e00; /* forsinkelse 4-9 min */
   --accent:#3f5c99;   /* navy fra logoet — samme som OCC Overbliks --accent */
-  --run-bg:#29333d;   /* løb-pillen */
   /* Linjemærker: L1 varm (okker, mørk tekst), L2 blå (hvid tekst) — samme
      familier som løbfarverne i OCC Overblik, så de kan skelnes på afstand. */
   --l1-bg:#d9a02b; --l1-ink:#1f2328; --l2-bg:#3f5c99; --l2-ink:#fff;
@@ -23,9 +21,8 @@
   --info-bg:#17191c; --info-row:#202328; --info-alt:#292c31; --info-ink:#f2f1ed;
   --info-muted:#aaa7a1; --info-head:#34373c; --info-headink:#c7c5c0;
   --info-border:#3a3d43; --info-grid:rgba(255,255,255,.09); --cancel:#ff5f5f;
-  --tillyst:#3fcf5a; --warn:#f0a04b; --delay-mid:#ff9a3d;
+  --tillyst:#3fcf5a; --delay-mid:#ff9a3d;
   --accent:#5578c0;
-  --run-bg:#5d6976;
   --l1-bg:#e0aa3a; --l2-bg:#5578c0;
   --moerk:1;
 }
@@ -75,20 +72,14 @@ body { margin: 0; background: var(--info-bg); color: var(--info-ink);
   border-bottom: 1px solid var(--info-border); font-size: clamp(15px, 1vw, 19px); font-weight: 750;
   letter-spacing: .055em; text-align: left; text-transform: uppercase; }
 /* Kolonnebredder pr. klasse (ikke nth-child), så Tognr.-kolonnen kan skjules/
-   vises med VIS_TOGNR uden at bredderne forskubbes. Summen < 100 % når Tognr.
-   er skjult — resten fordeles automatisk (table-layout: fixed). */
-.infotable th.c-linje { width: 6%; }
-.infotable th.c-afgang { width: 14%; }
-.infotable th.c-til { width: 22%; }
-.infotable th.c-tognr { width: 9%; }
-.infotable th.c-lobms { width: 12%; }
-.infotable th.c-vagt { width: 14%; }
-.infotable th.c-afgiver { width: 16%; }
-.infotable th.c-spor { width: 7%; }
+   vises med VIS_TOGNR uden at bredderne forskubbes. Destinationen får
+   resten af bredden (table-layout: fixed). */
+.infotable th.c-linje { width: 12%; }
+.infotable th.c-afgang { width: 24%; }
+.infotable th.c-tognr { width: 12%; }
+.infotable th.c-spor { width: 12%; }
+.infotable td.destination, .infotable th.c-til { padding-left: 5%; }
 .infotable th.num, .infotable td.num { text-align: right; }
-/* Løb-pille og MS-nummer står på én linje, venstrestillet så pillerne flugter.
-   Stablet bestemte cellen rækkehøjden og kostede 1–2 afgange på tavlen. */
-.infotable td.c-lobms { white-space: nowrap; }
 .infotable tbody tr { background: var(--info-row); }
 .infotable tbody tr:nth-child(even) { background: var(--info-alt); }
 .infotable tbody tr.cancelled { color: var(--info-muted); }
@@ -99,26 +90,11 @@ body { margin: 0; background: var(--info-bg); color: var(--info-ink);
 .infoline.l1 { background: var(--l1-bg); color: var(--l1-ink); }
 .infoline.l2 { background: var(--l2-bg); color: var(--l2-ink); }
 .destination { font-size: clamp(22px, 1.5vw, 33px); font-weight: 750; line-height: 1.12; }
-.destination small, .vagt small, .handoff small, .inforun + small,
-.infotable td.c-lobms small { display: block; margin-top: 3px; color: var(--info-muted);
+.destination small { display: block; margin-top: 3px; color: var(--info-muted);
   font-size: clamp(13px, .85vw, 17px); font-weight: 550; }
 .destination .canceltext { color: var(--cancel); font-size: clamp(13px, .85vw, 17px);
   font-weight: 750; text-transform: uppercase; }
 .train { font-size: clamp(17px, 1vw, 22px); font-weight: 750; }
-.inforun { display: inline-grid; place-items: center; min-width: 2.3em; vertical-align: middle; padding: 5px 14px; border-radius: 999px;
-  background: var(--run-bg); color: #fff; font-size: clamp(20px, 1.45vw, 30px); font-weight: 800; }
-/* MS-nummeret under løb-pillen: skal kunne læses på storskærms-afstand. */
-.infotable td.c-lobms small { display: inline; margin: 0 0 0 .5em; vertical-align: middle;
-  font-size: clamp(16px, 1.1vw, 22px); font-weight: 620; font-variant-numeric: tabular-nums; }
-/* Førernummeret under vagtnummeret: samme størrelse som MS-nummeret (Kasper 27-10-2026). */
-.vagt small, .handoff small { font-size: clamp(16px, 1.1vw, 22px); font-weight: 620;
-  font-variant-numeric: tabular-nums; }
-.vagt, .handoff { line-height: 1.15; }
-.vagt strong, .handoff strong { display: block; font-size: clamp(20px, 1.5vw, 31px);
-  font-weight: 780; font-variant-numeric: tabular-nums; }
-/* Intet førerskift = tom celle, så rækkerne MED skifte er lette at finde. */
-.handoff .same { visibility: hidden; }
-.handoff .same, .mangler { color: var(--info-muted); font-size: clamp(15px, .95vw, 19px); font-weight: 650; }
 .infotable .track { font-size: clamp(24px, 1.75vw, 36px); font-weight: 650; }
 .departure { line-height: 1; }
 .departure strong { display: block; font-size: clamp(26px, 1.85vw, 40px); font-weight: 820; letter-spacing: .02em; }
@@ -140,7 +116,6 @@ body { margin: 0; background: var(--info-bg); color: var(--info-ink);
   font-size: clamp(20px, 1.4vw, 28px); }
 .departure small { display: block; margin-top: 4px; color: var(--cancel);
   font-size: clamp(12px, .82vw, 16px); font-weight: 800; }
-.departure small.buffered { color: var(--info-muted); font-weight: 600; }
 /* Farvetrin efter forsinkelse: 1-3 min dæmpet og lettere, 4-9 min orange,
    10+ min rød (arver --cancel fra reglen ovenfor). */
 .departure small.d1 { color: var(--info-muted); font-weight: 650; }
@@ -155,19 +130,17 @@ body { margin: 0; background: var(--info-bg); color: var(--info-ink);
 .destination .afkortet { color: var(--cancel); white-space: nowrap; }
 .destination .tillysttext { color: var(--tillyst); font-size: clamp(13px, .85vw, 17px);
   font-weight: 750; text-transform: uppercase; }
-/* Fører forsinket: under vagtnummeret, samme størrelse som førernummeret. */
-.vagt small.foererwarn { color: var(--warn); font-weight: 780; }
 .cancelled .departure strong, .partial .destination .canceltext { color: var(--cancel); }
 .cancelled .destination { text-decoration: line-through; text-decoration-thickness: 1.5px; }
 /* Den lille note under en aflyst destination overstreges ikke (ulæselig i den
    størrelse): inline-block bryder nedarvningen af stregen. */
 .cancelled .destination small { display: inline-block; width: 100%; }
-.cancelled .destination small.depotnote { color: var(--info-muted); }
-/* Depotkørsel: toget ender på Aarhus H og kører i depot (CMY) — dæmpet
-   destination, så rækken skiller sig ud fra passagerafgangene. */
-.depot .destination { color: var(--info-muted); }
-.destination small.depotnote { color: var(--accent); font-weight: 750; }
 .infoempty { height: 160px; color: var(--info-muted); text-align: center; font-size: 15px; }
+
+/* Fast besked om, at OnlinePlan er lukket (20-12-2026). Altid synlig. */
+.infolukket { flex: none; margin: 0; padding: 9px 24px 10px; background: var(--info-head); color: var(--info-headink);
+  border-top: 1px solid var(--info-border); text-align: center; font-size: clamp(15px, 1vw, 21px);
+  font-weight: 600; line-height: 1.3; }
 
 /* Driftsbeskeder fra Rejseplanen nederst på tavlen. Alle beskeder ligger i samme
    gittercelle (kun den aktive er synlig), så højden ikke ændrer sig ved skift.
